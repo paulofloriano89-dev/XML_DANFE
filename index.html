@@ -759,6 +759,15 @@
         }
 
         async function limparHistorico() {
+            const senhaCorreta = "P@ulo13071989"; // Altere aqui para a senha que você preferir
+            const senhaDigitada = prompt("Digite a senha para limpar toda a base histórica (nuvem e local):");
+
+            if (senhaDigitada === null) return;
+            if (senhaDigitada !== senhaCorreta) {
+                alert("❌ Senha incorreta. A base não foi alterada.");
+                return;
+            }
+
             if (confirm("⚠️ Isso apagará TODA a base histórica (local e na nuvem) de proteção contra notas duplicadas! Confirmar?")) {
                 try {
                     await limparHistoricoNuvem();
