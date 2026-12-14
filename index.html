@@ -80,7 +80,7 @@
     <header>
         <div class="header-container">
             <div class="logo-title">
-                🚛 LogiConfronto <span class="badge-version">PRO v11.3</span>
+                🚛 LogiConfronto <span class="badge-version">PRO v12.0</span>
             </div>
             <div class="author-badge">
                 👨‍💻 Desenvolvido por Paulo Floriano
@@ -93,7 +93,7 @@
         <section class="card card-dark no-print">
             <div class="historico-bar">
                 <div>
-                    <div class="historico-title">🛡️ Banco de Dados Histórico de Proteção</div>
+                    <div class="historico-title">🛡️ Banco de Dados Histórico de Proteção (Nuvem)</div>
                     <div class="historico-sub">Total de DANFEs salvas e protegidas contra pagamento duplo: <span id="contador-historico" class="contador-num">0</span></div>
                 </div>
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
@@ -165,6 +165,10 @@
     <script>
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
 
+        const SUPABASE_URL = "https://qmnzhkieofvomlnqbxqk.supabase.co";
+        const SUPABASE_KEY = "sb_publishable_haRBpwtQXug7HdeHXSY86Q_j8lXV23t";
+        const TABELA_HISTORICO = "historico_danfes";
+
         let dadosMemoria = [];
         let bancoHistorico = {};
         let mapaDanfesXmlGlobal = {};
@@ -174,12 +178,79 @@
             return isNaN(val) ? 0.032 : val;
         }
 
-        window.addEventListener('DOMContentLoaded', () => {
-            const salvo = localStorage.getItem('logiconfronto_historico_v2');
-            if (salvo) {
-                try { bancoHistorico = JSON.parse(salvo); } catch(e) { bancoHistorico = {}; }
+        function supabaseHeaders() {
+            return {
+                "apikey": SUPABASE_KEY,
+                "Authorization": `Bearer ${SUPABASE_KEY}`,
+                "Content-Type": "application/json"
+            };
+        }
+
+        async function carregarHistoricoNuvem() {
+            const salvoLocal = localStorage.getItem('logiconfronto_historico_v2');
+            if (salvoLocal) {
+                try { bancoHistorico = JSON.parse(salvoLocal); } catch(e) { bancoHistorico = {}; }
             }
             atualizarContadorDOM();
+
+            try {
+                const resp = await fetch(`${SUPABASE_URL}/rest/v1/${TABELA_HISTORICO}?select=danfe,nfe,data`, {
+                    method: "GET",
+                    headers: supabaseHeaders()
+                });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const linhas = await resp.json();
+                const mapaNuvem = {};
+                linhas.forEach(row => {
+                    if (row.danfe) {
+                        mapaNuvem[String(row.danfe).trim().replace(/^0+/, '')] = {
+                            nfe: row.nfe || "",
+                            data: row.data || ""
+                        };
+                    }
+                });
+                bancoHistorico = mapaNuvem;
+                localStorage.setItem('logiconfronto_historico_v2', JSON.stringify(bancoHistorico));
+                atualizarContadorDOM();
+                if (dadosMemoria.length > 0) renderizarTabela();
+            } catch (err) {
+                console.warn("Falha ao sincronizar com Supabase, usando cache local:", err);
+            }
+        }
+
+        async function upsertHistoricoNuvem(registros) {
+            if (!registros || registros.length === 0) return true;
+            const resp = await fetch(`${SUPABASE_URL}/rest/v1/${TABELA_HISTORICO}?on_conflict=danfe`, {
+                method: "POST",
+                headers: {
+                    ...supabaseHeaders(),
+                    "Prefer": "resolution=merge-duplicates,return=minimal"
+                },
+                body: JSON.stringify(registros)
+            });
+            if (!resp.ok) {
+                const detalhe = await resp.text();
+                throw new Error(`Erro Supabase (${resp.status}): ${detalhe}`);
+            }
+            return true;
+        }
+
+        async function limparHistoricoNuvem() {
+            const resp = await fetch(`${SUPABASE_URL}/rest/v1/${TABELA_HISTORICO}?danfe=neq.___nenhum___`, {
+                method: "DELETE",
+                headers: {
+                    ...supabaseHeaders(),
+                    "Prefer": "return=minimal"
+                }
+            });
+            if (!resp.ok) {
+                const detalhe = await resp.text();
+                throw new Error(`Erro ao limpar Supabase (${resp.status}): ${detalhe}`);
+            }
+        }
+
+        window.addEventListener('DOMContentLoaded', () => {
+            carregarHistoricoNuvem();
         });
 
         function atualizarContadorDOM() {
@@ -618,9 +689,9 @@
             }
         }
 
-        function salvarLoteNoHistorico() {
+        async function salvarLoteNoHistorico() {
             if (dadosMemoria.length === 0) return;
-            let contagemNovas = 0;
+            const registrosParaSalvar = [];
             const dataHoje = new Date().toLocaleDateString('pt-BR');
 
             dadosMemoria.forEach(item => {
@@ -628,14 +699,21 @@
                     let lista = item.txtDanfes.split(',').map(d => d.trim().replace(/^0+/, '')).filter(d => d !== "");
                     lista.forEach(numDanfe => {
                         bancoHistorico[numDanfe] = { nfe: item.numeroNota, data: dataHoje };
-                        contagemNovas++;
+                        registrosParaSalvar.push({ danfe: numDanfe, nfe: item.numeroNota, data: dataHoje });
                     });
                 }
             });
 
             localStorage.setItem('logiconfronto_historico_v2', JSON.stringify(bancoHistorico));
             atualizarContadorDOM();
-            alert(`🔒 Sucesso! ${contagemNovas} referências de DANFEs foram blindadas no histórico.`);
+
+            try {
+                await upsertHistoricoNuvem(registrosParaSalvar);
+                alert(`🔒 Sucesso! ${registrosParaSalvar.length} referências de DANFEs foram salvas na nuvem.`);
+            } catch (err) {
+                console.error(err);
+                alert(`⚠️ Salvo localmente, mas houve erro ao gravar na nuvem: ${err.message}`);
+            }
             renderizarTabela();
         }
 
@@ -653,26 +731,45 @@
             const file = input.files[0];
             if (!file) return;
             const reader = new FileReader();
-            reader.onload = function(e) {
+            reader.onload = async function(e) {
                 try {
                     const importado = JSON.parse(e.target.result);
                     bancoHistorico = { ...bancoHistorico, ...importado };
                     localStorage.setItem('logiconfronto_historico_v2', JSON.stringify(bancoHistorico));
                     atualizarContadorDOM();
-                    alert("✅ Histórico importado com sucesso!");
+
+                    const lotes = Object.entries(importado).map(([danfe, info]) => ({
+                        danfe: String(danfe).trim().replace(/^0+/, ''),
+                        nfe: (info && info.nfe) ? String(info.nfe) : "",
+                        data: (info && info.data) ? String(info.data) : new Date().toLocaleDateString('pt-BR')
+                    })).filter(r => r.danfe !== "");
+
+                    for (let i = 0; i < lotes.length; i += 200) {
+                        await upsertHistoricoNuvem(lotes.slice(i, i + 200));
+                    }
+
+                    alert(`✅ Histórico importado e sincronizado na nuvem (${lotes.length} registros)!`);
                     if(dadosMemoria.length > 0) renderizarTabela();
-                } catch(err) { alert("❌ Arquivo de backup inválido."); }
+                } catch(err) {
+                    alert("❌ Arquivo de backup inválido ou erro ao enviar para a nuvem: " + err.message);
+                }
+                input.value = "";
             };
             reader.readAsText(file);
         }
 
-        function limparHistorico() {
-            if (confirm("⚠️ Isso apagará TODA a base histórica de proteção contra notas duplicadas! Confirmar?")) {
-                bancoHistorico = {};
-                localStorage.removeItem('logiconfronto_historico_v2');
-                atualizarContadorDOM();
-                alert("Base histórica limpa.");
-                if(dadosMemoria.length > 0) renderizarTabela();
+        async function limparHistorico() {
+            if (confirm("⚠️ Isso apagará TODA a base histórica (local e na nuvem) de proteção contra notas duplicadas! Confirmar?")) {
+                try {
+                    await limparHistoricoNuvem();
+                    bancoHistorico = {};
+                    localStorage.removeItem('logiconfronto_historico_v2');
+                    atualizarContadorDOM();
+                    alert("Base histórica limpa na nuvem e no navegador.");
+                    if(dadosMemoria.length > 0) renderizarTabela();
+                } catch (err) {
+                    alert("❌ Erro ao limpar base na nuvem: " + err.message);
+                }
             }
         }
 
